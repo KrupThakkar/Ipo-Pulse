@@ -1,0 +1,974 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      document.querySelector('meta[name="color-scheme"]').content =
+        saved === "light" || saved === "dark" ? saved : "light dark";
+    } catch (_err) { /* ignore storage errors */ }
+  </script>
+  <title>IPO Pulse — Live Indian IPO Board &amp; Listing Estimator</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 17l6-6 4 4 8-8"></path>
+            <path d="M15 7h6v6"></path>
+          </svg>
+        </span>
+        <div>
+          <h1 class="brand-title">IPO Pulse</h1>
+          <p class="brand-subtitle">Auto-Synced Indian IPO Board &amp; Statistical Listing-Range Estimator</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span id="market-badge" class="status-pill tabular" aria-live="polite">Nifty / VIX…</span>
+        <span id="sync-badge" class="status-pill" aria-live="polite">Checking sync…</span>
+        <button type="button" id="btn-sync-live" class="btn btn-primary">↻ Sync Live IPOs</button>
+        <button type="button" id="btn-open-import" class="btn btn-secondary" command="show-modal" commandfor="import-dialog">Import CSV</button>
+        <a href="/api/export/csv" class="btn btn-secondary" download="ipo_pulse_export.csv">Export CSV</a>
+        <button type="button" id="btn-add-ipo" class="btn btn-secondary">+ Add IPO</button>
+        <button type="button" id="theme-toggle" class="btn btn-icon" aria-label="Toggle color theme">
+          <svg class="icon-sun" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32l1.41-1.41"></path>
+          </svg>
+          <svg class="icon-moon" aria-hidden="true" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"></path>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="compliance-banner" role="note">
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"></circle>
+        <path d="M12 16v-4m0-4h.01"></path>
+      </svg>
+      <p>
+        <strong>No GMP data:</strong> Live IPO facts from
+        <a href="https://theipolist.in/ipo-data" target="_blank" rel="noopener noreferrer">The IPO List (theipolist.in)</a>
+        (auto-refreshed hourly) combined with our statistical listing-range estimator. Not grey market quotes or investment advice.
+      </p>
+    </div>
+  </header>
+
+  <main id="main-content" class="container" tabindex="-1">
+    <div id="global-toast" class="toast" role="status" aria-live="polite" hidden></div>
+    <section id="alerts-strip" class="alerts-strip" aria-label="Active IPO alerts" hidden></section>
+
+    <section class="kpi-strip" aria-label="Live IPO and model metrics">
+      <article class="kpi-card">
+        <span class="kpi-label">Active IPOs</span>
+        <strong class="kpi-value tabular" id="kpi-active">—</strong>
+        <span class="kpi-hint" id="kpi-active-breakdown">Open: — · Closed: — · Upcoming: —</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Model Training Set</span>
+        <strong class="kpi-value tabular" id="kpi-samples">—</strong>
+        <span class="kpi-hint" id="kpi-hit-rate">Mainboard listed IPOs</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">LOOCV MAE</span>
+        <strong class="kpi-value tabular" id="kpi-mae">—</strong>
+        <span class="kpi-hint">Avg error (out-of-sample)</span>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">MAE Skill vs Naive</span>
+        <strong class="kpi-value tabular" id="kpi-dir-acc">—</strong>
+        <span class="kpi-hint" id="kpi-r2">Spearman ρ: —</span>
+      </article>
+    </section>
+
+    <div class="tabs-shell">
+      <div class="tablist scroller" focusgroup="tablist nomemory" role="tablist" aria-label="IPO Pulse sections">
+        <button type="button" role="tab" id="tab-board" aria-selected="true" focusgroupstart>Live IPO Board</button>
+        <button type="button" role="tab" id="tab-planner" aria-selected="false">Planner &amp; Forward Log</button>
+        <button type="button" role="tab" id="tab-accuracy" aria-selected="false">Estimate vs Actual</button>
+        <button type="button" role="tab" id="tab-estimator" aria-selected="false">Custom Estimator</button>
+        <button type="button" role="tab" id="tab-tracker" aria-selected="false">All IPOs Table</button>
+        <button type="button" role="tab" id="tab-backtest" aria-selected="false">Backtest</button>
+        <button type="button" role="tab" id="tab-allotment" aria-selected="false">Allotment Odds</button>
+      </div>
+
+      <!-- TAB 1: LIVE IPO BOARD (ESTIMATOR WIRED TO EVERY IPO) -->
+      <div role="tabpanel" id="panel-board" aria-labelledby="tab-board" tabindex="0">
+        <div class="panel-inner stack">
+          <div class="card board-toolbar-card">
+            <div class="toolbar no-mb">
+              <search>
+                <form id="board-filter-form" class="search-row" role="search">
+                  <label for="board-search" class="visually-hidden">Search live IPOs</label>
+                  <input id="board-search" type="search" placeholder="Search company or symbol…" autocomplete="off">
+                  <label for="board-status" class="visually-hidden">Filter status</label>
+                  <select id="board-status">
+                    <option value="active" selected>Active (Open + Closed + Upcoming)</option>
+                    <option value="open">Open now</option>
+                    <option value="closed">Closed (awaiting listing)</option>
+                    <option value="upcoming">Upcoming</option>
+                    <option value="listed">Recently listed</option>
+                    <option value="all">All IPOs</option>
+                  </select>
+                  <label for="board-segment" class="visually-hidden">Filter board</label>
+                  <select id="board-segment">
+                    <option value="all" selected>All boards</option>
+                    <option value="mainboard">Mainboard</option>
+                    <option value="sme">SME</option>
+                  </select>
+                </form>
+              </search>
+              <div class="toolbar-actions">
+                <button type="button" id="btn-parse-rhps" class="btn btn-secondary btn-sm">Parse Active RHPs</button>
+                <span id="board-count-label" class="muted small tabular">Loading IPOs…</span>
+              </div>
+            </div>
+          </div>
+
+          <div id="board-grid" class="ipo-board-grid" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <!-- TAB 2: ALLOCATION PLANNER & IMMUTABLE FORWARD LOG -->
+      <div role="tabpanel" id="panel-planner" aria-labelledby="tab-planner" hidden="until-found">
+        <div class="panel-inner stack">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Capital-Allocation Planner (Expected ₹ Value)</h2>
+                <p class="muted small">Ranks active IPOs by <strong>Est. P&amp;L per allotment × Allotment probability</strong> so you know which issue merits blocked capital.</p>
+              </div>
+              <div class="bt-controls">
+                <div class="alpha-control">
+                  <label for="plan-category">Category</label>
+                  <select id="plan-category">
+                    <option value="retail" selected>Retail (1 lot)</option>
+                    <option value="snii">sNII (₹2L+ min)</option>
+                  </select>
+                </div>
+                <div class="alpha-control">
+                  <label for="plan-apps">PANs</label>
+                  <input id="plan-apps" type="number" min="1" max="50" value="1" class="small-num-input">
+                </div>
+              </div>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="plan-caption" class="table-wrapper">
+              <table class="data-table compact">
+                <caption id="plan-caption" class="visually-hidden">Expected value ranking of active IPOs</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">IPO</th>
+                    <th scope="col">Status</th>
+                    <th scope="col" class="num">Blocked (₹)</th>
+                    <th scope="col" class="num">Allot Prob</th>
+                    <th scope="col" class="num">Est. Gain %</th>
+                    <th scope="col" class="num">P&amp;L / Win (₹)</th>
+                    <th scope="col" class="num">EV (₹)</th>
+                    <th scope="col" class="num">EV / Cap %</th>
+                  </tr>
+                </thead>
+                <tbody id="plan-tbody"></tbody>
+              </table>
+            </div>
+            <p class="table-footnote">Open IPOs show preliminary estimates from live partial bids and may jump sharply on Day 3 institutional close.</p>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Locked Forward Track Record (Zero Hindsight)</h2>
+                <p class="muted small" id="fwd-summary-text">Immutable forecasts locked when each IPO closes — scored automatically once it lists.</p>
+              </div>
+              <button type="button" id="btn-lock-forecasts" class="btn btn-secondary btn-sm">Lock Closed Forecasts Now</button>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="fwd-caption" class="table-wrapper">
+              <table class="data-table compact">
+                <caption id="fwd-caption" class="visually-hidden">Immutable pre-listing forecast snapshots versus actual debut</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">IPO</th>
+                    <th scope="col">Locked At</th>
+                    <th scope="col">Model</th>
+                    <th scope="col" class="num">Issue (₹)</th>
+                    <th scope="col" class="num">Locked Est %</th>
+                    <th scope="col" class="num">Pred. Band</th>
+                    <th scope="col" class="num">Actual %</th>
+                    <th scope="col" class="num">Diff (pp)</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody id="fwd-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: ESTIMATE VS ACTUAL ACCURACY COMPARISON -->
+      <div role="tabpanel" id="panel-accuracy" aria-labelledby="tab-accuracy" hidden="until-found">
+        <div class="panel-inner stack">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Model Estimate vs. Actual Listing-Day Opening</h2>
+                <p class="muted small">Strict out-of-sample comparison (Walk-Forward past-to-future by default, or LOOCV). Not GMP — statistical model accuracy.</p>
+              </div>
+              <div class="bt-controls">
+                <div class="alpha-control">
+                  <label for="acc-tier">Model</label>
+                  <select id="acc-tier">
+                    <option value="total_curved_vix" selected>Curved Sub + VIX (~240 IPOs)</option>
+                    <option value="total_1f">Overall-Sub Linear (~240 IPOs)</option>
+                    <option value="qib_1f">QIB-Only (~44 IPOs)</option>
+                    <option value="demand_3f">QIB+NII+RII (~44 IPOs)</option>
+                    <option value="full_5f">Full 5-Factor (26 IPOs)</option>
+                  </select>
+                </div>
+                <div class="alpha-control">
+                  <label for="acc-mode">Validation</label>
+                  <select id="acc-mode">
+                    <option value="walk_forward" selected>Walk-Forward (Strict)</option>
+                    <option value="loocv">LOOCV (All rows)</option>
+                  </select>
+                </div>
+                <div class="alpha-control">
+                  <label for="acc-loss">Loss</label>
+                  <select id="acc-loss">
+                    <option value="huber" selected>Huber (outlier-robust)</option>
+                    <option value="l2">L2 (mean-sensitive)</option>
+                  </select>
+                </div>
+                <div class="alpha-control">
+                  <label for="acc-halflife">Recency</label>
+                  <select id="acc-halflife">
+                    <option value="180" selected>180d half-life</option>
+                    <option value="90">90d half-life</option>
+                    <option value="365">365d half-life</option>
+                    <option value="0">Equal weight</option>
+                  </select>
+                </div>
+                <div class="alpha-control">
+                  <label for="acc-alpha">Alpha</label>
+                  <select id="acc-alpha">
+                    <option value="0.5">0.5</option>
+                    <option value="2" selected>2.0</option>
+                    <option value="5">5.0</option>
+                    <option value="12">12.0</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="acc-kpi-grid" aria-live="polite">
+              <div class="acc-kpi">
+                <span>Model MAE vs Naive</span>
+                <strong id="acc-mae" class="tabular">—</strong>
+                <small id="acc-price-err" class="muted">Naive median: —</small>
+              </div>
+              <div class="acc-kpi">
+                <span>MAE Skill Score</span>
+                <strong id="acc-skill" class="tabular">—</strong>
+                <small class="muted">% better than guessing median</small>
+              </div>
+              <div class="acc-kpi">
+                <span>Spearman Rank (ρ)</span>
+                <strong id="acc-rho" class="tabular">—</strong>
+                <small class="muted">Winner vs loser ranking</small>
+              </div>
+              <div class="acc-kpi">
+                <span>Mean Bias (Act − Est)</span>
+                <strong id="acc-bias" class="tabular">—</strong>
+                <small id="acc-bias-note" class="muted">0 = calibrated</small>
+              </div>
+              <div class="acc-kpi">
+                <span>Dir vs Always-Pos</span>
+                <strong id="acc-dir" class="tabular">—</strong>
+                <small id="acc-always-pos" class="muted">Always-pos baseline: —</small>
+              </div>
+              <div class="acc-kpi">
+                <span>Inside Pred. Band</span>
+                <strong id="acc-inband" class="tabular">—</strong>
+                <small id="acc-w10-20" class="muted">±15 pp: —</small>
+              </div>
+            </div>
+
+            <div class="regime-compare" id="acc-regime-strip"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Calibration by Demand Bucket (Where It Over/Under-Predicts)</h3>
+              <span class="muted small">Compare Mean Pred % vs Actual Median % and Bias (Act − Pred)</span>
+            </div>
+            <div tabindex="0" role="region" aria-labelledby="acc-bucket-caption" class="table-wrapper">
+              <table class="data-table compact">
+                <caption id="acc-bucket-caption" class="visually-hidden">Model calibration by demand bucket</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Demand Bucket</th>
+                    <th scope="col" class="num">IPOs</th>
+                    <th scope="col" class="num">Mean Pred %</th>
+                    <th scope="col" class="num">Mean Act %</th>
+                    <th scope="col" class="num">Median Act %</th>
+                    <th scope="col" class="num">Bias (pp)</th>
+                    <th scope="col" class="num">MAE (pp)</th>
+                  </tr>
+                </thead>
+                <tbody id="acc-bucket-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Recent Listed IPOs: Estimated % vs. Actual Opening %</h3>
+              <div class="chart-legend" aria-hidden="true">
+                <span class="leg-item"><span class="leg-swatch est"></span> Model Estimate %</span>
+                <span class="leg-item"><span class="leg-swatch act"></span> Actual Opening %</span>
+              </div>
+            </div>
+            <figure class="chart-figure">
+              <div id="paired-chart" class="svg-host"></div>
+              <figcaption class="hint">Most recent 12 listed mainboard IPOs in the selected model tier (newest first, out-of-sample predictions).</figcaption>
+            </figure>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Full Comparison Table (Estimate vs. Actual Open)</h3>
+              <span class="muted small">Diff = Actual − Estimated (positive means IPO beat estimate)</span>
+            </div>
+            <div id="acc-sort-status" class="visually-hidden" role="status" aria-live="polite"></div>
+            <div tabindex="0" role="region" aria-labelledby="acc-table-caption" class="table-wrapper">
+              <table id="acc-table" class="data-table sortable compact">
+                <caption id="acc-table-caption" class="visually-hidden">Model estimated opening versus actual listing-day opening comparison</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" data-type="text"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">IPO</button></th>
+                    <th scope="col" data-type="text"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Listed</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Issue (₹)</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Est. Open (₹)</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Est. %</button></th>
+                    <th scope="col" class="num">Pred. Band</th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Actual Open (₹)</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Actual %</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Diff (pp)</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="acc-table" command="--sort" aria-description="Sortable">Diff (₹)</button></th>
+                    <th scope="col">Band</th>
+                    <th scope="col">Dir</th>
+                  </tr>
+                </thead>
+                <tbody id="acc-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: CUSTOM ESTIMATOR -->
+      <div role="tabpanel" id="panel-estimator" aria-labelledby="tab-estimator" hidden="until-found">
+        <div class="panel-inner estimator-grid">
+          <form id="estimator-form" class="card form-card" novalidate aria-labelledby="est-form-heading">
+            <div class="card-head">
+              <h2 id="est-form-heading">Demand &amp; Issue Inputs</h2>
+              <button type="button" id="btn-est-reset" class="btn btn-text">Reset defaults</button>
+            </div>
+
+            <fieldset>
+              <legend>Core Public Inputs (Auto-picks best model tier)</legend>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="est-price">Issue Price (₹) <span aria-hidden="true">*</span></label>
+                  <span id="est-price-hint" class="hint">Upper price band / cut-off</span>
+                  <input id="est-price" name="issue_price" type="number" step="0.01" min="1" value="500" required aria-describedby="est-price-hint" data-error="est-price-err">
+                  <div id="est-price-err" class="error-msg"><span role="img" aria-label="Error">!</span> Enter a positive price in INR.</div>
+                </div>
+                <div class="field">
+                  <label for="est-lot">Lot Size (shares)</label>
+                  <span id="est-lot-hint" class="hint">Optional for 1-lot P&amp;L</span>
+                  <input id="est-lot" name="lot_size" type="number" step="1" min="1" value="30" aria-describedby="est-lot-hint">
+                </div>
+              </div>
+
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="est-size">Total Issue Size (₹ Cr)</label>
+                  <span id="est-size-hint" class="hint">Blank uses QIB+NII+RII model</span>
+                  <input id="est-size" name="issue_size_cr" type="number" step="0.01" min="1" placeholder="Optional" aria-describedby="est-size-hint">
+                </div>
+                <div class="field">
+                  <label for="est-fresh">Fresh Issue (₹ Cr)</label>
+                  <span id="est-fresh-hint" class="hint">0 = 100% OFS; blank = 100% fresh</span>
+                  <input id="est-fresh" name="fresh_issue_cr" type="number" step="0.01" min="0" placeholder="Optional" aria-describedby="est-fresh-hint">
+                </div>
+              </div>
+
+              <div class="field-grid-3">
+                <div class="field">
+                  <label for="est-qib">QIB Sub (x) <span aria-hidden="true">*</span></label>
+                  <input id="est-qib" name="qib_sub" type="number" step="0.01" min="0" value="48" required data-error="est-qib-err">
+                  <div id="est-qib-err" class="error-msg"><span role="img" aria-label="Error">!</span> Must be ≥ 0.</div>
+                </div>
+                <div class="field">
+                  <label for="est-nii">NII / HNI (x) <span aria-hidden="true">*</span></label>
+                  <input id="est-nii" name="nii_sub" type="number" step="0.01" min="0" value="32" required data-error="est-nii-err">
+                  <div id="est-nii-err" class="error-msg"><span role="img" aria-label="Error">!</span> Must be ≥ 0.</div>
+                </div>
+                <div class="field">
+                  <label for="est-rii">Retail / RII (x) <span aria-hidden="true">*</span></label>
+                  <input id="est-rii" name="rii_sub" type="number" step="0.01" min="0" value="10" required data-error="est-rii-err">
+                  <div id="est-rii-err" class="error-msg"><span role="img" aria-label="Error">!</span> Must be ≥ 0.</div>
+                </div>
+              </div>
+
+              <div class="field-grid-3">
+                <div class="field">
+                  <label for="est-board">Board</label>
+                  <select id="est-board" name="board">
+                    <option value="mainboard" selected>Mainboard</option>
+                    <option value="sme">SME</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="est-surge">QIB Final ÷ D2</label>
+                  <input id="est-surge" name="qib_surge_ratio" type="number" step="0.1" min="0" placeholder="e.g. 6.5">
+                </div>
+                <div class="field">
+                  <label for="est-vix-wait">India VIX Δ</label>
+                  <input id="est-vix-wait" name="vix_wait_chg" type="number" step="0.1" placeholder="e.g. -0.8">
+                </div>
+              </div>
+            </fieldset>
+
+            <fieldset>
+              <legend>Optional Transparent Overlays (pct points)</legend>
+              <div class="range-field">
+                <div class="range-head">
+                  <label for="est-anchor">Anchor Book Quality</label>
+                  <output id="est-anchor-out" for="est-anchor" class="tabular">0.0%</output>
+                </div>
+                <span class="hint">Strong domestic MFs / marquee FIIs (+) vs thin book (-)</span>
+                <input id="est-anchor" name="anchor_quality" type="range" min="-10" max="10" step="0.5" value="0">
+              </div>
+
+              <div class="range-field">
+                <div class="range-head">
+                  <label for="est-valuation">Valuation vs Peers</label>
+                  <output id="est-valuation-out" for="est-valuation" class="tabular">0.0%</output>
+                </div>
+                <span class="hint">Discounted P/E (+) vs richly priced relative to listed peers (-)</span>
+                <input id="est-valuation" name="valuation_edge" type="range" min="-20" max="20" step="1" value="0">
+              </div>
+
+              <div class="range-field">
+                <div class="range-head">
+                  <label for="est-regime">Market Regime (Nifty / VIX)</label>
+                  <output id="est-regime-out" for="est-regime" class="tabular">0.0%</output>
+                </div>
+                <span class="hint">Risk-on low VIX (+) vs broad drawdown / high VIX (-)</span>
+                <input id="est-regime" name="market_regime" type="range" min="-15" max="15" step="0.5" value="0">
+              </div>
+            </fieldset>
+
+            <button type="submit" class="btn btn-primary btn-full">Calculate Listing Range</button>
+          </form>
+
+          <div class="estimator-results">
+            <article class="card result-hero" aria-live="polite">
+              <div class="result-top">
+                <div>
+                  <p class="eyebrow" id="res-model-label">Estimated Listing Open Range</p>
+                  <div class="hero-price-row">
+                    <strong id="res-base-price" class="hero-price tabular">—</strong>
+                    <span id="res-base-gain" class="gain-badge tabular">—</span>
+                  </div>
+                  <p id="res-range-text" class="range-subtext tabular">Low: — · High: —</p>
+                </div>
+                <span id="res-conviction" class="conviction-pill">—</span>
+              </div>
+
+              <div id="res-range-bar" class="range-meter" aria-hidden="true">
+                <div class="range-track">
+                  <div id="res-range-fill" class="range-fill"></div>
+                  <div id="res-range-marker" class="range-marker"></div>
+                </div>
+                <div class="range-labels tabular">
+                  <span id="res-bar-low">—</span>
+                  <span id="res-bar-base">Base</span>
+                  <span id="res-bar-high">—</span>
+                </div>
+              </div>
+
+              <div class="mini-stats">
+                <div>
+                  <span class="mini-label">Baseline Model</span>
+                  <strong id="res-model-gain" class="tabular">—</strong>
+                </div>
+                <div>
+                  <span class="mini-label">Overlay Adjustment</span>
+                  <strong id="res-overlay-gain" class="tabular">—</strong>
+                </div>
+                <div>
+                  <span class="mini-label">1-Lot Est. P&amp;L (Base)</span>
+                  <strong id="res-lot-pnl" class="tabular">—</strong>
+                </div>
+              </div>
+
+              <div id="res-warnings" class="warning-stack"></div>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Factor Contribution Breakdown</h3>
+                <span class="muted small">Exact additive log-return impact vs baseline</span>
+              </div>
+              <figure class="chart-figure">
+                <div id="contrib-chart" class="svg-host"></div>
+                <figcaption class="hint">Centered at the historical sample geometric mean gain (<span id="res-intercept">—</span>). Model bars show exact additive log-return points; overlays shift pct points directly.</figcaption>
+              </figure>
+            </article>
+
+            <article class="card">
+              <div class="card-head">
+                <h3>Closest Comparable Historical IPOs</h3>
+                <span class="muted small">Nearest neighbors in demand space</span>
+              </div>
+              <div tabindex="0" role="region" aria-labelledby="comps-caption" class="table-wrapper">
+                <table id="comps-table" class="data-table compact">
+                  <caption id="comps-caption" class="visually-hidden">Closest historical comparable IPOs</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">IPO</th>
+                      <th scope="col" class="num">Size (₹ Cr)</th>
+                      <th scope="col" class="num">QIB</th>
+                      <th scope="col" class="num">NII</th>
+                      <th scope="col" class="num">RII</th>
+                      <th scope="col" class="num">Actual Open %</th>
+                    </tr>
+                  </thead>
+                  <tbody id="comps-tbody"></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: ALL IPOS TABLE -->
+      <div role="tabpanel" id="panel-tracker" aria-labelledby="tab-tracker" hidden="until-found">
+        <div class="panel-inner card">
+          <div class="toolbar">
+            <search>
+              <form id="tracker-search-form" class="search-row" role="search">
+                <label for="tracker-search" class="visually-hidden">Search IPOs by name, symbol, or sector</label>
+                <input id="tracker-search" name="search" type="search" placeholder="Search name, symbol, or sector…" autocomplete="off">
+                <label for="tracker-status" class="visually-hidden">Filter by status</label>
+                <select id="tracker-status" name="status">
+                  <option value="all">All statuses</option>
+                  <option value="active">Active (Open/Closed/Upcoming)</option>
+                  <option value="open">Open</option>
+                  <option value="closed">Closed</option>
+                  <option value="upcoming">Upcoming</option>
+                  <option value="listed">Listed</option>
+                </select>
+                <label for="tracker-board" class="visually-hidden">Filter by board</label>
+                <select id="tracker-board" name="board">
+                  <option value="all">All boards</option>
+                  <option value="mainboard">Mainboard</option>
+                  <option value="sme">SME</option>
+                </select>
+                <button type="submit" class="btn btn-secondary">Apply</button>
+              </form>
+            </search>
+            <div class="toolbar-actions">
+              <button type="button" id="btn-restore-seed" class="btn btn-text">Restore missing seed rows</button>
+            </div>
+          </div>
+
+          <div id="tracker-sort-status" class="visually-hidden" role="status" aria-live="polite"></div>
+
+          <div tabindex="0" role="region" aria-labelledby="tracker-caption" class="table-wrapper">
+            <table id="tracker-table" class="data-table sortable">
+              <caption id="tracker-caption">All tracked &amp; synced Indian IPOs with automatic estimated listing range (no GMP)</caption>
+              <thead>
+                <tr>
+                  <th scope="col" data-type="text"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">IPO</button></th>
+                  <th scope="col" data-type="text"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">Status</button></th>
+                  <th scope="col" data-type="text"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">Date</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">Price (₹)</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">QIB</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">NII</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">RII</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">Est. Price (₹)</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">Est. Gain %</button></th>
+                  <th scope="col" data-type="number" class="num"><button type="button" commandfor="tracker-table" command="--sort" aria-description="Sortable">Actual %</button></th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="tracker-tbody"></tbody>
+            </table>
+          </div>
+          <p class="table-footnote">
+            Sources: Live IPO facts from <a href="https://theipolist.in/ipo-data" target="_blank" rel="noopener noreferrer">The IPO List (theipolist.in)</a> + verified 2024–2025 public filing seed rows.
+          </p>
+        </div>
+      </div>
+
+      <!-- TAB 4: BACKTEST (LOOCV) -->
+      <div role="tabpanel" id="panel-backtest" aria-labelledby="tab-backtest" hidden="until-found">
+        <div class="panel-inner stack">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2>Out-of-Sample Validation Backtest</h2>
+                <p class="muted small">Uses the validation mode chosen in Estimate vs Actual (Walk-Forward past-to-future by default, or LOOCV).</p>
+              </div>
+              <div class="bt-controls">
+                <div class="alpha-control">
+                  <label for="bt-tier">Model Tier</label>
+                  <select id="bt-tier">
+                    <option value="total_curved_vix" selected>Curved Sub + VIX (~240 IPOs)</option>
+                    <option value="total_1f">Overall-Sub Linear (~240 IPOs)</option>
+                    <option value="qib_1f">QIB-Only (~44 IPOs)</option>
+                    <option value="demand_3f">QIB+NII+RII (~44 IPOs)</option>
+                    <option value="full_5f">Full 5-Factor (+Size/Fresh)</option>
+                  </select>
+                </div>
+                <div class="alpha-control">
+                  <label for="bt-alpha">Alpha (α)</label>
+                  <select id="bt-alpha">
+                    <option value="0.5">0.5</option>
+                    <option value="2" selected>2.0</option>
+                    <option value="5">5.0</option>
+                    <option value="12">12.0</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="backtest-grid">
+              <figure class="chart-figure">
+                <figcaption class="chart-title">Actual vs. Out-of-Sample Predicted Listing Gain (%)</figcaption>
+                <div id="scatter-chart" class="svg-host"></div>
+                <p class="hint">Dashed diagonal indicates perfect prediction. Points above the line beat the model; points below underperformed.</p>
+              </figure>
+
+              <div class="stack-sm">
+                <div>
+                  <h3 class="subhead">Standardized Model Weights</h3>
+                  <div id="weights-chart" class="svg-host"></div>
+                </div>
+                <div>
+                  <h3 class="subhead">Historical Return by Demand Bucket</h3>
+                  <div tabindex="0" role="region" aria-labelledby="bucket-caption" class="table-wrapper">
+                    <table class="data-table compact">
+                      <caption id="bucket-caption" class="visually-hidden">Listing gains grouped by subscription multiple</caption>
+                      <thead>
+                        <tr>
+                          <th scope="col">Demand Bucket</th>
+                          <th scope="col" class="num">IPOs</th>
+                          <th scope="col" class="num">Avg %</th>
+                          <th scope="col" class="num">Median %</th>
+                          <th scope="col" class="num">Positive %</th>
+                        </tr>
+                      </thead>
+                      <tbody id="bucket-tbody"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h3>Out-of-Sample Prediction Log</h3>
+              <span class="muted small">Click any column header to sort</span>
+            </div>
+            <div id="bt-sort-status" class="visually-hidden" role="status" aria-live="polite"></div>
+            <div tabindex="0" role="region" aria-labelledby="bt-table-caption" class="table-wrapper">
+              <table id="bt-table" class="data-table sortable compact">
+                <caption id="bt-table-caption" class="visually-hidden">LOOCV actual versus predicted listing performance</caption>
+                <thead>
+                  <tr>
+                    <th scope="col" data-type="text"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">IPO</button></th>
+                    <th scope="col" data-type="text"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">Listing Date</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">QIB</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">Issue (₹)</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">Pred %</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">Actual %</button></th>
+                    <th scope="col" data-type="number" class="num"><button type="button" commandfor="bt-table" command="--sort" aria-description="Sortable">Error (pp)</button></th>
+                    <th scope="col">Direction</th>
+                  </tr>
+                </thead>
+                <tbody id="bt-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 5: ALLOTMENT ODDS -->
+      <div role="tabpanel" id="panel-allotment" aria-labelledby="tab-allotment" hidden="until-found">
+        <div class="panel-inner allotment-grid">
+          <form id="allotment-form" class="card form-card" novalidate aria-labelledby="allot-heading">
+            <h2 id="allot-heading">SEBI Lottery Odds Inputs</h2>
+            <div class="field-grid-2">
+              <div class="field">
+                <label for="allot-price">Cut-off Price (₹) <span aria-hidden="true">*</span></label>
+                <input id="allot-price" name="issue_price" type="number" step="0.01" min="1" value="500" required>
+              </div>
+              <div class="field">
+                <label for="allot-lot">Lot Size (shares) <span aria-hidden="true">*</span></label>
+                <input id="allot-lot" name="lot_size" type="number" step="1" min="1" value="30" required>
+              </div>
+            </div>
+
+            <fieldset>
+              <legend>Category Subscription &amp; PAN Count</legend>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="allot-rii-sub">Retail (RII) Sub (x)</label>
+                  <input id="allot-rii-sub" name="rii_sub" type="number" step="0.01" min="0" value="12.5" required>
+                </div>
+                <div class="field">
+                  <label for="allot-rii-apps">Retail PAN Applications</label>
+                  <input id="allot-rii-apps" name="retail_applications" type="number" step="1" min="1" max="50" value="2" required>
+                </div>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="allot-snii-sub">sNII (₹2L–₹10L) Sub (x)</label>
+                  <input id="allot-snii-sub" name="snii_sub" type="number" step="0.01" min="0" value="28.0" required>
+                </div>
+                <div class="field">
+                  <label for="allot-snii-apps">sNII PAN Applications</label>
+                  <input id="allot-snii-apps" name="snii_applications" type="number" step="1" min="1" max="50" value="1" required>
+                </div>
+              </div>
+              <div class="field-grid-2">
+                <div class="field">
+                  <label for="allot-bnii-sub">bNII (&gt;₹10L) Sub (x)</label>
+                  <input id="allot-bnii-sub" name="bnii_sub" type="number" step="0.01" min="0" value="44.0" required>
+                </div>
+                <div class="field">
+                  <label for="allot-bnii-apps">bNII PAN Applications</label>
+                  <input id="allot-bnii-apps" name="bnii_applications" type="number" step="1" min="1" max="50" value="1" required>
+                </div>
+              </div>
+            </fieldset>
+
+            <button type="submit" class="btn btn-primary btn-full">Calculate Odds</button>
+          </form>
+
+          <div class="stack-sm" id="allotment-results" aria-live="polite">
+            <div class="card">
+              <div class="card-head">
+                <h3>Probability Across Categories</h3>
+                <span id="allot-lot-cost" class="muted small tabular">1 lot cost: —</span>
+              </div>
+              <div id="allot-cards" class="odds-cards"></div>
+              <p id="allot-note" class="hint"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="app-footer">
+    <p>
+      IPO Pulse — Local single-user dashboard. Live IPO data credited to
+      <a href="https://theipolist.in/ipo-data" target="_blank" rel="noopener noreferrer">The IPO List (theipolist.in)</a>.
+      No unregulated GMP feeds.
+    </p>
+  </footer>
+
+  <!-- MODAL: ADD / EDIT IPO -->
+  <dialog id="ipo-dialog" closedby="any" aria-labelledby="ipo-dialog-title">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h1 id="ipo-dialog-title">Add IPO</h1>
+        <button type="button" class="btn btn-icon" command="close" commandfor="ipo-dialog" aria-label="Close dialog">✕</button>
+      </div>
+      <form id="ipo-form" novalidate>
+        <input type="hidden" id="ipo-id" name="id">
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="f-name">Company Name <span aria-hidden="true">*</span></label>
+            <input id="f-name" name="name" type="text" required minlength="2" maxlength="120" autofocus data-error="f-name-err">
+            <div id="f-name-err" class="error-msg"><span role="img" aria-label="Error">!</span> Enter at least 2 characters.</div>
+          </div>
+          <div class="field">
+            <label for="f-symbol">NSE Symbol</label>
+            <input id="f-symbol" name="symbol" type="text" maxlength="32" autocorrect="off" autocapitalize="characters" spellcheck="false" placeholder="e.g. BAJAJHFL">
+          </div>
+        </div>
+
+        <div class="field-grid-3">
+          <div class="field">
+            <label for="f-board">Board</label>
+            <select id="f-board" name="board">
+              <option value="mainboard">Mainboard</option>
+              <option value="sme">SME</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="f-sector">Sector</label>
+            <input id="f-sector" name="sector" type="text" value="General" maxlength="60">
+          </div>
+          <div class="field">
+            <label for="f-status">Status</label>
+            <select id="f-status" name="status">
+              <option value="open">Open</option>
+              <option value="upcoming">Upcoming</option>
+              <option value="closed">Closed</option>
+              <option value="listed">Listed</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-grid-3">
+          <div class="field">
+            <label for="f-open-date">Open Date</label>
+            <input id="f-open-date" name="open_date" type="date">
+          </div>
+          <div class="field">
+            <label for="f-close-date">Close Date</label>
+            <input id="f-close-date" name="close_date" type="date">
+          </div>
+          <div class="field">
+            <label for="f-listing-date">Listing Date</label>
+            <input id="f-listing-date" name="listing_date" type="date">
+          </div>
+        </div>
+
+        <div class="field-grid-3">
+          <div class="field">
+            <label for="f-price">Issue Price (₹) <span aria-hidden="true">*</span></label>
+            <input id="f-price" name="issue_price" type="number" step="0.01" min="0.01" required data-error="f-price-err">
+            <div id="f-price-err" class="error-msg"><span role="img" aria-label="Error">!</span> Enter a valid price.</div>
+          </div>
+          <div class="field">
+            <label for="f-lot">Lot Size</label>
+            <input id="f-lot" name="lot_size" type="number" step="1" min="1">
+          </div>
+          <div class="field">
+            <label for="f-size">Issue Size (₹ Cr) <span aria-hidden="true">*</span></label>
+            <input id="f-size" name="issue_size_cr" type="number" step="0.01" min="0.01" required data-error="f-size-err">
+            <div id="f-size-err" class="error-msg"><span role="img" aria-label="Error">!</span> Enter issue size &gt; 0.</div>
+          </div>
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="f-fresh">Fresh Issue (₹ Cr)</label>
+            <input id="f-fresh" name="fresh_issue_cr" type="number" step="0.01" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="f-ofs">OFS (₹ Cr)</label>
+            <input id="f-ofs" name="ofs_cr" type="number" step="0.01" min="0" value="0">
+          </div>
+        </div>
+
+        <div class="field-grid-4">
+          <div class="field">
+            <label for="f-qib">QIB (x)</label>
+            <input id="f-qib" name="qib_sub" type="number" step="0.01" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="f-nii">NII (x)</label>
+            <input id="f-nii" name="nii_sub" type="number" step="0.01" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="f-rii">RII (x)</label>
+            <input id="f-rii" name="rii_sub" type="number" step="0.01" min="0" value="0">
+          </div>
+          <div class="field">
+            <label for="f-total">Total (x)</label>
+            <input id="f-total" name="total_sub" type="number" step="0.01" min="0" value="0">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-listing-open">Actual Listing Open Price (₹)</label>
+          <span id="f-open-hint" class="hint">Required when status is "Listed"</span>
+          <input id="f-listing-open" name="listing_open_price" type="number" step="0.01" min="0.01" aria-describedby="f-open-hint">
+        </div>
+
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="f-anchor-q">Anchor Book Quality (-10 to +10)</label>
+            <input id="f-anchor-q" name="anchor_quality" type="number" step="0.5" min="-10" max="10" placeholder="e.g. +3.5">
+          </div>
+          <div class="field">
+            <label for="f-anchor-notes">Anchor Notes</label>
+            <input id="f-anchor-notes" name="anchor_notes" type="text" maxlength="300" placeholder="Top MFs / sovereign funds…">
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="f-notes">Notes</label>
+          <textarea id="f-notes" name="notes" rows="2" maxlength="500"></textarea>
+        </div>
+
+        <div id="ipo-form-error" class="error-banner" role="alert" hidden></div>
+
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" command="close" commandfor="ipo-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="ipo-save-btn">Save IPO</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- MODAL: CSV IMPORT -->
+  <dialog id="import-dialog" closedby="any" aria-labelledby="import-dialog-title">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h1 id="import-dialog-title">Import IPO CSV</h1>
+        <button type="button" class="btn btn-icon" command="close" commandfor="import-dialog" aria-label="Close dialog">✕</button>
+      </div>
+      <form id="import-form" novalidate>
+        <p class="hint">
+          Required columns: <code>name</code>, <code>issue_price</code>, <code>issue_size_cr</code>.
+          Optional: <code>symbol, board, sector, status, open_date, close_date, listing_date, lot_size, fresh_issue_cr, ofs_cr, qib_sub, nii_sub, rii_sub, total_sub, listing_open_price, notes</code>.
+        </p>
+        <div class="field">
+          <label for="csv-file">Choose CSV file</label>
+          <input id="csv-file" name="file" type="file" accept=".csv,text/csv" required autofocus>
+        </div>
+        <div id="import-feedback" class="error-banner" role="alert" hidden></div>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" command="close" commandfor="import-dialog">Cancel</button>
+          <button type="submit" class="btn btn-primary">Upload &amp; Upsert</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- MODAL: CONFIRM DELETE -->
+  <dialog id="delete-dialog" closedby="any" aria-labelledby="delete-dialog-title">
+    <div class="dialog-body">
+      <h1 id="delete-dialog-title">Delete IPO record?</h1>
+      <p id="delete-dialog-text" class="muted">This removes the record from your local database.</p>
+      <form method="dialog" class="dialog-actions">
+        <button value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+        <button value="delete" class="btn btn-danger">Delete</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

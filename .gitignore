@@ -1,0 +1,17 @@
+# Python / Virtualenv / Test caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local runtime SQLite database & WAL artifacts (auto-created on first run)
+ipo_pulse/data/*.db
+ipo_pulse/data/*.db-wal
+ipo_pulse/data/*.db-shm
+
+# Environment / secrets / OS junk
+.env
+.env.*
+.DS_Store
+Thumbs.db
